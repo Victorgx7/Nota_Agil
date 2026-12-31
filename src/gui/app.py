@@ -1,7 +1,5 @@
 """Ponto de entrada da interface gráfica."""
-import sys
 import threading
-from pathlib import Path
 from tkinter import filedialog, messagebox
 from xml.parsers.expat import ExpatError
 
@@ -9,25 +7,11 @@ import customtkinter as ctk
 
 from src.browser.automation import (
     GDoorSession,
-    abrir_consulta_produtos,
     consultar_produtos_no_sistema,
     importar_produtos_no_sistema,
     lancar_no_sistema,
 )
-from src.nfe.parser import ler_xml_nfe
-from src.nfe.xml_storage import (
-    copiar_xml_para_notas,
-    remover_xml_para_consulta,
-)
-
-
-def obter_pasta_notas():
-    pasta_base = (
-        Path(sys.executable).parent
-        if getattr(sys, "frozen", False)
-        else Path(__file__).resolve().parents[2]
-    )
-    return pasta_base / "notasXMLs"
+from src.nfe.parser import carregar_xml_sessao
 
 
 class NFeAutoEntry:
@@ -36,13 +20,15 @@ class NFeAutoEntry:
 
         self.root = root
         self.sessao_gdoor = None
+        self.xml_sessao = None
+        self.aba_atual = None
+        self.id_nota_digitado = ""
         self.consulta_cancelada = threading.Event()
         self.importacao_cancelada = threading.Event()
         self.importacao_nota_cancelada = threading.Event()
         self.evento_continuar_cadastro = None
         self._encerrando = False
         self.thread_abertura_gdoor = None
-        self.produtos_faltantes_consultas = []
         self.root.title("NotaÁgil")
         self.root.geometry("900x600")
         self.root.minsize(750, 500)
@@ -105,10 +91,6 @@ class NFeAutoEntry:
         )
         self.btn_abrir_gdoor.pack(pady=(15, 25))
 
-    def limpar_container(self):
-        for widget in self.container.winfo_children():
-            widget.destroy()
-
     def abrir_gdoor(self):
         email = self.campo_email_login.get().strip()
         senha = self.campo_senha_login.get()
@@ -158,6 +140,7 @@ class NFeAutoEntry:
             return
 
         self._encerrando = True
+        self.xml_sessao = None
         self.consulta_cancelada.set()
         self.importacao_cancelada.set()
         self.importacao_nota_cancelada.set()
@@ -196,6 +179,9 @@ class NFeAutoEntry:
             text="Abrir Gdoor"
         )
 
+    def obter_xml_sessao(self):
+        return getattr(self, "xml_sessao", None)
+
     def criar_interface(self):
 
         if hasattr(self, "container"):
@@ -207,7 +193,7 @@ class NFeAutoEntry:
             fill="both",
             expand=True,
             padx=25,
-            pady=25
+            pady=20
         )
 
         # Título
@@ -216,41 +202,84 @@ class NFeAutoEntry:
             text="NotaÁgil",
             font=("Arial", 26, "bold")
         )
-
-        self.titulo.pack(pady=(20, 5))
+        self.titulo.pack(pady=(14, 2))
 
         self.subtitulo = ctk.CTkLabel(
             self.container,
-            text="Selecione uma operação"
+            text="Selecione um XML para reutilizá-lo durante toda a sessão"
+        )
+        self.subtitulo.pack(pady=(0, 10))
+
+        # Barra fixa do XML da sessão
+        self.barra_xml_sessao = ctk.CTkFrame(self.container)
+        self.barra_xml_sessao.pack(fill="x", padx=25, pady=(0, 12))
+
+        self.label_xml_sessao = ctk.CTkLabel(
+            self.barra_xml_sessao,
+            text="",
+            anchor="w",
+        )
+        self.label_xml_sessao.pack(
+            side="left",
+            fill="x",
+            expand=True,
+            padx=(15, 10),
+            pady=10,
         )
 
-        self.subtitulo.pack(pady=(0, 25))
+        self.btn_limpar_xml_sessao = ctk.CTkButton(
+            self.barra_xml_sessao,
+            text="Limpar",
+            width=80,
+            height=34,
+            fg_color="#5A6268",
+            hover_color="#495057",
+            command=self.limpar_xml_sessao,
+            state="disabled",
+        )
+        self.btn_limpar_xml_sessao.pack(
+            side="right",
+            padx=(0, 12),
+            pady=8,
+        )
+
+        self.btn_selecionar_xml_sessao = ctk.CTkButton(
+            self.barra_xml_sessao,
+            text="Selecionar XML",
+            width=140,
+            height=34,
+            command=self.selecionar_xml_sessao,
+        )
+        self.btn_selecionar_xml_sessao.pack(
+            side="right",
+            padx=(0, 8),
+            pady=8,
+        )
 
         # Área das opções
         self.opcoes = ctk.CTkFrame(
             self.container,
             fg_color="transparent"
         )
-
-        self.opcoes.pack(fill="x", padx=25)
+        self.opcoes.pack(fill="x", padx=15)
 
         self.btn_produtos = ctk.CTkButton(
             self.opcoes,
             text="Consultar produtos",
-            height=50,
+            height=46,
             command=self.selecionar_produtos
         )
-
         self.btn_produtos.pack(
             side="left",
             expand=True,
             fill="x",
             padx=10
         )
+
         self.btn_importar_produtos = ctk.CTkButton(
             self.opcoes,
             text="Cadastrar produtos",
-            height=50,
+            height=46,
             command=self.selecionar_cadastro_produtos
         )
         self.btn_importar_produtos.pack(
@@ -263,10 +292,9 @@ class NFeAutoEntry:
         self.btn_notas = ctk.CTkButton(
             self.opcoes,
             text="Importar nota",
-            height=50,
+            height=46,
             command=self.selecionar_nota
         )
-
         self.btn_notas.pack(
             side="left",
             expand=True,
@@ -280,37 +308,128 @@ class NFeAutoEntry:
             fill="both",
             expand=True,
             padx=25,
-            pady=25
+            pady=(12, 20)
         )
 
+        self.atualizar_barra_xml_sessao()
         self.selecionar_produtos()
 
+    def selecionar_xml_sessao(self):
+        caminho_arquivo = filedialog.askopenfilename(
+            parent=self.root,
+            title="Selecione um XML de NF-e",
+            filetypes=[("Arquivos XML", "*.xml")],
+        )
+        if not caminho_arquivo:
+            return
+
+        try:
+            dados_xml = carregar_xml_sessao(caminho_arquivo)
+        except (
+            AttributeError,
+            ExpatError,
+            KeyError,
+            OSError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            messagebox.showerror(
+                "Falha ao carregar XML",
+                f"Não foi possível carregar o arquivo:\n{exc}",
+                parent=self.root,
+            )
+            return
+
+        self.xml_sessao = {
+            **dados_xml,
+            "consulta_concluida": False,
+            "produtos_faltantes": None,
+            "produtos_existentes_qtd": 0,
+            "resultados_consulta": None,
+            "resumo_consulta": "",
+        }
+        self.id_nota_digitado = ""
+        self.atualizar_barra_xml_sessao()
+        self.sincronizar_aba_com_xml_sessao(novo_xml=True)
+
+    def limpar_xml_sessao(self):
+        self.xml_sessao = None
+        self.id_nota_digitado = ""
+        self.atualizar_barra_xml_sessao()
+        self.sincronizar_aba_com_xml_sessao(novo_xml=True)
+
+    def atualizar_barra_xml_sessao(self):
+        label = getattr(self, "label_xml_sessao", None)
+        btn_selecionar = getattr(self, "btn_selecionar_xml_sessao", None)
+        btn_limpar = getattr(self, "btn_limpar_xml_sessao", None)
+        if label is None:
+            return
+
+        xml_sessao = self.obter_xml_sessao()
+        if xml_sessao is None:
+            label.configure(
+                text="XML da sessão: nenhum arquivo selecionado"
+            )
+            if btn_selecionar is not None:
+                btn_selecionar.configure(text="Selecionar XML")
+            if btn_limpar is not None:
+                btn_limpar.configure(state="disabled")
+            return
+
+        numero_nota = xml_sessao["dados_nota"].get("numero_nota", "-")
+        total_produtos = len(xml_sessao["produtos"])
+        resumo = (
+            f"XML ativo: {xml_sessao['nome_arquivo']}  •  "
+            f"NF-e nº {numero_nota}  •  {total_produtos} produto(s)"
+        )
+        if (
+            xml_sessao.get("consulta_concluida")
+            and xml_sessao.get("produtos_faltantes") is not None
+        ):
+            faltantes = len(xml_sessao["produtos_faltantes"])
+            resumo += f" ({faltantes} faltante(s))"
+
+        label.configure(text=resumo)
+        if btn_selecionar is not None:
+            btn_selecionar.configure(text="Trocar XML")
+        if btn_limpar is not None:
+            btn_limpar.configure(state="normal")
+
+    def sincronizar_aba_com_xml_sessao(self, novo_xml=False):
+        aba = getattr(self, "aba_atual", None)
+        if aba == "consulta":
+            self.sincronizar_aba_consulta(novo_xml=novo_xml)
+        elif aba == "cadastro":
+            self.sincronizar_aba_cadastro(novo_xml=novo_xml)
+        elif aba == "nota":
+            self.sincronizar_aba_nota(novo_xml=novo_xml)
+
+    def _salvar_id_nota_temporario(self):
+        if getattr(self, "aba_atual", None) == "nota":
+            campo = getattr(self, "campo_id", None)
+            if campo is not None:
+                self.id_nota_digitado = campo.get().strip()
+
     def selecionar_cadastro_produtos(self):
+        self._salvar_id_nota_temporario()
         self.limpar_conteudo()
-        self.caminho_xml_cadastro = None
+        self.aba_atual = "cadastro"
 
         ctk.CTkLabel(
             self.conteudo,
             text="Cadastro de produtos",
             font=("Arial", 20, "bold"),
-        ).pack(pady=(20, 5))
+        ).pack(pady=(16, 4))
         ctk.CTkLabel(
             self.conteudo,
-            text="Selecione um XML e inicie o cadastro no GDOOR.",
-        ).pack(pady=(0, 15))
+            text="Cadastra no GDOOR os produtos faltantes do XML ativo na sessão.",
+        ).pack(pady=(0, 10))
 
         botoes_cadastro = ctk.CTkFrame(
             self.conteudo,
             fg_color="transparent",
         )
         botoes_cadastro.pack(pady=5)
-
-        self.btn_selecionar_xml_cadastro = ctk.CTkButton(
-            botoes_cadastro,
-            text="Selecionar XML",
-            command=self.selecionar_xml_cadastro,
-        )
-        self.btn_selecionar_xml_cadastro.pack(side="left", padx=5)
 
         self.btn_iniciar_cadastro = ctk.CTkButton(
             botoes_cadastro,
@@ -334,7 +453,7 @@ class NFeAutoEntry:
             self.conteudo,
             text="Nenhum XML selecionado.",
         )
-        self.label_xml_cadastro.pack(pady=(5, 10))
+        self.label_xml_cadastro.pack(pady=(5, 6))
 
         self.barra_progresso_cadastro = ctk.CTkProgressBar(
             self.conteudo,
@@ -343,14 +462,14 @@ class NFeAutoEntry:
         self.barra_progresso_cadastro.set(0)
         self.barra_progresso_cadastro.pack(
             padx=20,
-            pady=(5, 0),
+            pady=(4, 0),
             fill="x",
         )
         self.status_cadastro = ctk.CTkLabel(
             self.conteudo,
             text="Aguardando XML.",
         )
-        self.status_cadastro.pack(pady=(0, 8))
+        self.status_cadastro.pack(pady=(0, 6))
 
         self.lista_cadastro = ctk.CTkTextbox(
             self.conteudo,
@@ -359,27 +478,63 @@ class NFeAutoEntry:
         )
         self.lista_cadastro.pack(
             padx=20,
-            pady=(5, 10),
+            pady=(4, 12),
             fill="both",
             expand=True,
         )
 
-    def selecionar_xml_cadastro(self):
-        caminho_arquivo = filedialog.askopenfilename(
-            parent=self.root,
-            title="Selecione o XML dos produtos",
-            filetypes=[("Arquivos XML", "*.xml"), ("Todos os arquivos", "*.*")]
-        )
-        if not caminho_arquivo:
+        self.sincronizar_aba_cadastro()
+
+    def sincronizar_aba_cadastro(self, novo_xml=False):
+        xml_sessao = self.obter_xml_sessao()
+        if novo_xml:
+            self.barra_progresso_cadastro.set(0)
+            self.lista_cadastro.delete("1.0", "end")
+
+        if xml_sessao is None:
+            self.label_xml_cadastro.configure(
+                text="Nenhum XML selecionado na sessão."
+            )
+            self.status_cadastro.configure(
+                text="Selecione um XML no topo da janela."
+            )
+            self.btn_iniciar_cadastro.configure(state="disabled")
             return
 
-        self.caminho_xml_cadastro = Path(caminho_arquivo)
+        total_produtos = len(xml_sessao["produtos"])
         self.label_xml_cadastro.configure(
-            text=f"XML selecionado: {self.caminho_xml_cadastro.name}"
+            text=(
+                f"XML da sessão: {xml_sessao['nome_arquivo']} "
+                f"({total_produtos} produto(s))"
+            )
         )
-        self.status_cadastro.configure(text="Pronto para iniciar o cadastro.")
-        self.barra_progresso_cadastro.set(0)
-        self.lista_cadastro.delete("1.0", "end")
+        if (
+            xml_sessao.get("consulta_concluida")
+            and xml_sessao.get("produtos_faltantes") is not None
+        ):
+            faltantes = len(xml_sessao["produtos_faltantes"])
+            existentes = xml_sessao.get("produtos_existentes_qtd", 0)
+            if faltantes == 0:
+                self.status_cadastro.configure(
+                    text=(
+                        f"Todos os {total_produtos} produto(s) deste XML "
+                        "já estão cadastrados no GDOOR."
+                    )
+                )
+            else:
+                self.status_cadastro.configure(
+                    text=(
+                        f"Pronto para cadastrar {faltantes} produto(s) "
+                        f"faltante(s) ({existentes} já existente(s))."
+                    )
+                )
+        else:
+            self.status_cadastro.configure(
+                text=(
+                    "Pronto para iniciar o cadastro "
+                    "(os itens serão consultados antes do envio)."
+                )
+            )
         self.btn_iniciar_cadastro.configure(state="normal")
 
     def iniciar_importacao_produtos(self):
@@ -387,17 +542,16 @@ class NFeAutoEntry:
             self.mostrar_aviso_sessao()
             return
 
-        caminho_arquivo = self.caminho_xml_cadastro
-        if not caminho_arquivo or not caminho_arquivo.is_file():
+        xml_sessao = self.obter_xml_sessao()
+        if not xml_sessao:
             messagebox.showerror(
-                "XML não encontrado",
-                "Selecione um arquivo XML válido antes de iniciar.",
+                "XML não selecionado",
+                "Selecione um arquivo XML no topo da janela antes de iniciar.",
                 parent=self.root,
             )
             return
 
         self.importacao_cancelada.clear()
-        self.btn_selecionar_xml_cadastro.configure(state="disabled")
         self.btn_iniciar_cadastro.configure(state="disabled")
         self.btn_parar_cadastro.configure(
             state="normal",
@@ -413,7 +567,7 @@ class NFeAutoEntry:
         self.definir_menu_habilitado(False)
         threading.Thread(
             target=self.executar_importacao_produtos,
-            args=(caminho_arquivo,),
+            args=(xml_sessao,),
             daemon=True
         ).start()
 
@@ -429,11 +583,32 @@ class NFeAutoEntry:
             text="O cadastro será interrompido após o produto atual."
         )
 
-    def executar_importacao_produtos(self, caminho_arquivo):
+    def executar_importacao_produtos(self, xml_sessao):
+        usar_cache_consulta = bool(
+            xml_sessao.get("consulta_concluida")
+            and xml_sessao.get("produtos_faltantes") is not None
+        )
+        produtos_pre_consultados = (
+            list(xml_sessao["produtos_faltantes"])
+            if usar_cache_consulta
+            else None
+        )
+        ausentes_detectados = (
+            list(produtos_pre_consultados)
+            if usar_cache_consulta
+            else []
+        )
+
         try:
             self.total_cadastro = 0
-            self.total_produtos_xml = 0
-            self.produtos_existentes = 0
+            self.total_produtos_xml = (
+                len(xml_sessao["produtos"]) if usar_cache_consulta else 0
+            )
+            self.produtos_existentes = (
+                xml_sessao.get("produtos_existentes_qtd", 0)
+                if usar_cache_consulta
+                else 0
+            )
             self.consulta_cadastro_interrompida = False
 
             def informar_progresso(indice, total, produto, estado):
@@ -442,6 +617,8 @@ class NFeAutoEntry:
                     self.produtos_existentes = 0
                 elif estado == "existente":
                     self.produtos_existentes += 1
+                elif estado == "ausente" and produto is not None:
+                    ausentes_detectados.append(produto)
                 elif estado == "preparando":
                     self.total_cadastro = total
                 elif estado == "consulta_interrompida":
@@ -460,13 +637,31 @@ class NFeAutoEntry:
 
             produtos = self.sessao_gdoor.executar(
                 importar_produtos_no_sistema,
-                caminho_arquivo,
+                xml_sessao["caminho"],
                 aguardar=False,
                 progress_callback=informar_progresso,
                 stop_event=self.importacao_cancelada,
                 aguardar_correcao_manual=self.aguardar_correcao_cadastro,
+                produtos_xml=xml_sessao["produtos"],
+                produtos_para_cadastrar=produtos_pre_consultados,
             )
             produtos = produtos or []
+
+            if not self.consulta_cadastro_interrompida:
+                codigos_enviados = {
+                    item["codigo"] for item in produtos
+                }
+                restantes = [
+                    item
+                    for item in ausentes_detectados
+                    if item["codigo"] not in codigos_enviados
+                ]
+                xml_sessao["consulta_concluida"] = True
+                xml_sessao["produtos_faltantes"] = restantes
+                xml_sessao["produtos_existentes_qtd"] = (
+                    len(xml_sessao["produtos"]) - len(restantes)
+                )
+
             if self.consulta_cadastro_interrompida:
                 mensagem = (
                     "Consulta interrompida antes do cadastro. "
@@ -497,6 +692,8 @@ class NFeAutoEntry:
                 )
             erro = False
         except Exception as exc:
+            xml_sessao["consulta_concluida"] = False
+            xml_sessao["produtos_faltantes"] = None
             mensagem = f"Erro ao processar o XML: {exc}"
             erro = True
 
@@ -551,21 +748,19 @@ class NFeAutoEntry:
 
     def finalizar_importacao_produtos(self, mensagem, erro):
         self.btn_importar_produtos.configure(
-            state="normal",
             text="Cadastrar produtos"
         )
-        self.btn_selecionar_xml_cadastro.configure(state="normal")
         self.btn_iniciar_cadastro.configure(
             state=(
                 "normal"
-                if self.caminho_xml_cadastro
-                and self.caminho_xml_cadastro.is_file()
+                if self.obter_xml_sessao() is not None
                 else "disabled"
             ),
             text="Iniciar cadastro",
             command=self.iniciar_importacao_produtos,
         )
         self.definir_menu_habilitado(True)
+        self.atualizar_barra_xml_sessao()
         self.btn_parar_cadastro.configure(
             state="disabled",
             text="Parar cadastro",
@@ -670,48 +865,40 @@ class NFeAutoEntry:
         self.lista_cadastro.see("end")
 
     def selecionar_produtos(self):
-
+        self._salvar_id_nota_temporario()
         self.limpar_conteudo()
+        self.aba_atual = "consulta"
 
         titulo = ctk.CTkLabel(
             self.conteudo,
             text="Consulte produtos do sistema",
             font=("Arial", 20, "bold")
         )
-
-        titulo.pack(pady=30)
+        titulo.pack(pady=(16, 4))
 
         descricao = ctk.CTkLabel(
             self.conteudo,
             text=(
-                "Adicione um XML e consulte quais produtos "
+                "Consulte no GDOOR quais produtos do XML ativo "
                 "já existem no sistema."
             ),
         )
-
-        descricao.pack(pady=10)
+        descricao.pack(pady=(0, 10))
 
         botoes_produtos = ctk.CTkFrame(
             self.conteudo,
             fg_color="transparent"
         )
-        botoes_produtos.pack(pady=15)
+        botoes_produtos.pack(pady=8)
 
-        self.btn_adicionar_xml = ctk.CTkButton(
+        self.btn_consultar = ctk.CTkButton(
             botoes_produtos,
-            text="Selecionar XML para consulta",
+            text="Consultar produtos no sistema",
             height=40,
-            command=self.adicionar_xml_notas,
+            command=self.iniciar_consulta_produtos,
+            state="disabled",
         )
-        self.btn_adicionar_xml.pack(side="left", padx=(0, 8))
-
-        self.btn_remover_xml = ctk.CTkButton(
-            botoes_produtos,
-            text="Remover XML",
-            height=40,
-            command=self.gerenciar_xml_notas,
-        )
-        self.btn_remover_xml.pack(side="left", padx=(0, 8))
+        self.btn_consultar.pack(side="left", padx=(0, 8))
 
         self.btn_abrir_consulta = ctk.CTkButton(
             botoes_produtos,
@@ -722,26 +909,7 @@ class NFeAutoEntry:
             command=self.parar_consulta,
             state="disabled"
         )
-        self.btn_abrir_consulta.pack(
-            side="left",
-            padx=(0, 8)
-        )
-
-        self.btn_consultar = ctk.CTkButton(
-            botoes_produtos,
-            text="Consultar produtos no sistema",
-            height=40,
-            command=self.iniciar_consulta_produtos
-        )
-        self.btn_consultar.pack(side="left")
-
-        self.btn_cadastrar_faltantes = ctk.CTkButton(
-            botoes_produtos,
-            text=" Cadastrar produtos não cadastrados",
-            height=40,
-            state="disabled",
-        )
-        self.btn_cadastrar_faltantes.pack_forget()
+        self.btn_abrir_consulta.pack(side="left")
 
         self.barra_progresso_consulta = ctk.CTkProgressBar(
             self.conteudo,
@@ -777,153 +945,59 @@ class NFeAutoEntry:
         )
         self.resultado_consulta.pack(
             padx=20,
-            pady=(5, 20),
+            pady=(5, 14),
             fill="both",
             expand=True
         )
 
-    def adicionar_xml_notas(self):
-        caminho_origem = filedialog.askopenfilename(
-            parent=self.root,
-            title="Selecione um XML de NF-e",
-            filetypes=[("Arquivos XML", "*.xml")],
-        )
-        if not caminho_origem:
-            return
+        self.sincronizar_aba_consulta()
 
-        try:
-            destino, copiado = copiar_xml_para_notas(
-                caminho_origem,
-                obter_pasta_notas(),
-            )
-        except (
-            AttributeError,
-            ExpatError,
-            KeyError,
-            OSError,
-            TypeError,
-            ValueError,
-        ) as exc:
-            messagebox.showerror(
-                "Falha ao adicionar XML",
-                f"Não foi possível adicionar o arquivo:\n{exc}",
-                parent=self.root,
+    def sincronizar_aba_consulta(self, novo_xml=False):
+        xml_sessao = self.obter_xml_sessao()
+        self.resultado_consulta.delete("1.0", "end")
+
+        if xml_sessao is None:
+            self.btn_consultar.configure(state="disabled")
+            self.barra_progresso_consulta.set(0)
+            self.label_progresso_consulta.configure(
+                text="Selecione um XML no topo da janela para consultar."
             )
             return
 
-        if copiado:
-            mensagem = (
-                f"XML {destino.name} validado e pronto para consulta."
-            )
-        else:
-            mensagem = f"XML {destino.name} já está pronto para consulta."
-        messagebox.showinfo(
-            "XML pronto para consulta",
-            mensagem,
-            parent=self.root,
+        self.btn_consultar.configure(state="normal")
+        total = len(xml_sessao["produtos"])
+        resultados = (
+            None if novo_xml else xml_sessao.get("resultados_consulta")
         )
-        self.resultado_consulta.insert(
-            "end",
-            f"XML disponível para consulta: {destino.name}\n",
-        )
-
-    def gerenciar_xml_notas(self):
-        pasta_notas = obter_pasta_notas()
-        arquivos = sorted(
-            (arquivo for arquivo in pasta_notas.glob("*.xml") if arquivo.is_file()),
-            key=lambda arquivo: arquivo.name.casefold(),
-        )
-        if not arquivos:
-            messagebox.showinfo(
-                "Nenhum XML",
-                "Não há XMLs adicionados para remover.",
-                parent=self.root,
+        if resultados:
+            faltantes = sum(
+                1
+                for item in resultados
+                if not item["existe"] and not item.get("indeterminado")
             )
-            return
-
-        janela = ctk.CTkToplevel(self.root)
-        janela.title("Remover XML da consulta")
-        janela.geometry("520x420")
-        janela.transient(self.root)
-        janela.grab_set()
-
-        ctk.CTkLabel(
-            janela,
-            text="Selecione o XML que deseja remover da consulta.",
-            font=("Arial", 16, "bold"),
-        ).pack(padx=20, pady=(20, 10))
-
-        lista_xml = ctk.CTkScrollableFrame(janela, height=280)
-        lista_xml.pack(fill="both", expand=True, padx=20, pady=10)
-
-        ctk.CTkLabel(
-            janela,
-            text="A remoção apaga somente a cópia usada pelo aplicativo.",
-        ).pack(padx=20, pady=(0, 15))
-
-        def atualizar_lista():
-            for widget in lista_xml.winfo_children():
-                widget.destroy()
-
-            arquivos_atuais = sorted(
-                (
-                    arquivo
-                    for arquivo in pasta_notas.glob("*.xml")
-                    if arquivo.is_file()
-                ),
-                key=lambda arquivo: arquivo.name.casefold(),
+            self.atualizar_progresso_consulta(
+                len(resultados),
+                total,
+                faltantes,
             )
-            if not arquivos_atuais:
-                ctk.CTkLabel(
-                    lista_xml,
-                    text="Não há XMLs adicionados.",
-                ).pack(padx=10, pady=15)
-                return
-
-            for arquivo in arquivos_atuais:
-                linha = ctk.CTkFrame(lista_xml)
-                linha.pack(fill="x", padx=5, pady=4)
-                ctk.CTkLabel(
-                    linha,
-                    text=arquivo.name,
-                    anchor="w",
-                ).pack(side="left", fill="x", expand=True, padx=10, pady=8)
-                ctk.CTkButton(
-                    linha,
-                    text="Remover",
-                    width=90,
-                    fg_color="#C62828",
-                    hover_color="#A31616",
-                    command=lambda item=arquivo: remover_xml(item),
-                ).pack(side="right", padx=8, pady=5)
-
-        def remover_xml(arquivo):
-            confirmar = messagebox.askyesno(
-                "Confirmar remoção",
-                f"Remover {arquivo.name} da consulta?\n"
-                "O arquivo original não será apagado.",
-                parent=janela,
-            )
-            if not confirmar:
-                return
-
-            try:
-                remover_xml_para_consulta(arquivo, pasta_notas)
-            except (OSError, ValueError) as exc:
-                messagebox.showerror(
-                    "Falha ao remover XML",
-                    f"Não foi possível remover o XML:\n{exc}",
-                    parent=janela,
+            for item in resultados:
+                self.atualizar_resultado(
+                    item["texto"],
+                    existe=(
+                        None
+                        if item.get("indeterminado")
+                        else item["existe"]
+                    ),
                 )
-                return
+            resumo = xml_sessao.get("resumo_consulta", "")
+            if resumo:
+                self.atualizar_resultado(resumo)
+            return
 
-            self.resultado_consulta.insert(
-                "end",
-                f"XML removido da consulta: {arquivo.name}\n",
-            )
-            atualizar_lista()
-
-        atualizar_lista()
+        self.barra_progresso_consulta.set(0)
+        self.label_progresso_consulta.configure(
+            text=f"Consultados: 0/{total} | Faltantes: 0"
+        )
 
     def parar_consulta(self):
         self.consulta_cancelada.set()
@@ -935,8 +1009,6 @@ class NFeAutoEntry:
     def iniciar_consulta_produtos(self):
         self.consulta_cancelada.clear()
         self.definir_menu_habilitado(False)
-        self.btn_adicionar_xml.configure(state="disabled")
-        self.btn_remover_xml.configure(state="disabled")
         self.barra_progresso_consulta.set(0)
         self.label_progresso_consulta.configure(
             text="Preparando consulta..."
@@ -967,15 +1039,13 @@ class NFeAutoEntry:
             )
             return
 
-        pasta_xml = obter_pasta_notas()
-        arquivos_xml = sorted(pasta_xml.glob("*.xml"))
-
-        if not arquivos_xml:
+        xml_sessao = self.obter_xml_sessao()
+        if not xml_sessao:
             self.root.after(
                 0,
                 lambda: self.atualizar_resultado(
                     "Nenhum XML selecionado. Use o botão "
-                    "'Selecionar XML para consulta' antes de iniciar.",
+                    "'Selecionar XML' no topo da janela antes de iniciar.",
                     finalizar=True
                 )
             )
@@ -984,7 +1054,10 @@ class NFeAutoEntry:
         try:
             resultados = self.sessao_gdoor.executar(
                 consultar_produtos_no_sistema,
-                arquivos_xml,
+                [xml_sessao["caminho"]],
+                produtos_por_arquivo=[
+                    (xml_sessao["caminho"], xml_sessao["produtos"])
+                ],
                 stop_event=self.consulta_cancelada,
                 callback=lambda resultado: self.root.after(
                     0,
@@ -1013,9 +1086,10 @@ class NFeAutoEntry:
                 1 for item in resultados if item.get("indeterminado")
             )
             faltantes = len(resultados) - existentes - nao_confirmados
+            interrompida = self.consulta_cancelada.is_set()
             estado = (
                 "Consulta interrompida"
-                if self.consulta_cancelada.is_set()
+                if interrompida
                 else "Consulta concluída"
             )
             resumo = (
@@ -1027,6 +1101,25 @@ class NFeAutoEntry:
                     f" {nao_confirmados} não confirmado(s) por falta de "
                     "resposta do GDOOR; confira manualmente."
                 )
+
+            xml_sessao["resultados_consulta"] = resultados
+            xml_sessao["resumo_consulta"] = resumo
+            if (
+                not interrompida
+                and nao_confirmados == 0
+                and len(resultados) == len(xml_sessao["produtos"])
+            ):
+                xml_sessao["consulta_concluida"] = True
+                xml_sessao["produtos_faltantes"] = [
+                    item["produto"]
+                    for item in resultados
+                    if not item["existe"]
+                ]
+                xml_sessao["produtos_existentes_qtd"] = existentes
+            else:
+                xml_sessao["consulta_concluida"] = False
+                xml_sessao["produtos_faltantes"] = None
+
             self.root.after(
                 0,
                 lambda: self.finalizar_consulta(resumo)
@@ -1068,8 +1161,8 @@ class NFeAutoEntry:
             if inicio_texto >= 0:
                 prefixo = (
                     texto[:inicio_texto]
-                    .replace("EXISTE", "")
                     .replace("NÃO EXISTE", "")
+                    .replace("EXISTE", "")
                     .strip()
                 )
                 criterio = texto[inicio_texto + 3:]
@@ -1083,10 +1176,13 @@ class NFeAutoEntry:
 
         if finalizar:
             self.definir_menu_habilitado(True)
-            self.btn_adicionar_xml.configure(state="normal")
-            self.btn_remover_xml.configure(state="normal")
+            self.atualizar_barra_xml_sessao()
             self.btn_consultar.configure(
-                state="normal",
+                state=(
+                    "normal"
+                    if self.obter_xml_sessao() is not None
+                    else "disabled"
+                ),
                 text="Consultar produtos no sistema"
             )
             self.btn_abrir_consulta.configure(
@@ -1102,17 +1198,22 @@ class NFeAutoEntry:
         )
 
     def selecionar_nota(self):
-
+        self._salvar_id_nota_temporario()
         self.limpar_conteudo()
-        self.caminho_xml_nota = None
+        self.aba_atual = "nota"
 
         titulo = ctk.CTkLabel(
             self.conteudo,
             text="Importação de nota fiscal",
             font=("Arial", 20, "bold")
         )
+        titulo.pack(pady=(20, 8))
 
-        titulo.pack(pady=20)
+        self.label_xml_nota = ctk.CTkLabel(
+            self.conteudo,
+            text="Nenhum XML selecionado.",
+        )
+        self.label_xml_nota.pack(pady=(0, 12))
 
         self.campo_id = ctk.CTkEntry(
             self.conteudo,
@@ -1120,35 +1221,16 @@ class NFeAutoEntry:
             width=300,
             height=40
         )
-
-        self.campo_id.pack(pady=15)
+        self.campo_id.pack(pady=12)
+        if getattr(self, "id_nota_digitado", ""):
+            self.campo_id.insert(0, self.id_nota_digitado)
 
         self.checkbox_ibscbs = ctk.CTkCheckBox(
             self.conteudo,
             text="Importar IBS/CBS",
             command=self.alternar_ibscbs
         )
-
-        self.checkbox_ibscbs.pack(pady=15)
-
-        self.botoes_importacao_nota = ctk.CTkFrame(
-            self.conteudo,
-            fg_color="transparent",
-        )
-
-        self.btn_selecionar_xml_nota = ctk.CTkButton(
-            self.botoes_importacao_nota,
-            text="Selecionar XML",
-            height=40,
-            command=self.selecionar_xml_nota,
-        )
-        self.btn_selecionar_xml_nota.pack(side="left", padx=8)
-
-        self.label_xml_nota = ctk.CTkLabel(
-            self.conteudo,
-            text="Nenhum XML selecionado.",
-        )
-        self.label_xml_nota.pack(pady=(5, 10))
+        self.checkbox_ibscbs.pack(pady=12)
 
         self.campos_adicionais = ctk.CTkFrame(
             self.conteudo,
@@ -1161,6 +1243,11 @@ class NFeAutoEntry:
             wraplength=650
         )
         self.status_importacao.pack(pady=(0, 5))
+
+        self.botoes_importacao_nota = ctk.CTkFrame(
+            self.conteudo,
+            fg_color="transparent",
+        )
         self.botoes_importacao_nota.pack(pady=(5, 10))
 
         self.btn_iniciar = ctk.CTkButton(
@@ -1170,23 +1257,32 @@ class NFeAutoEntry:
             command=self.iniciar_importacao,
             state="disabled",
         )
-
         self.btn_iniciar.pack(side="left", padx=8)
 
-    def selecionar_xml_nota(self):
-        caminho_arquivo = filedialog.askopenfilename(
-            parent=self.root,
-            title="Selecione o XML da nota fiscal",
-            filetypes=[("Arquivos XML", "*.xml"), ("Todos os arquivos", "*.*")],
-        )
-        if not caminho_arquivo:
+        self.sincronizar_aba_nota()
+
+    def sincronizar_aba_nota(self, novo_xml=False):
+        xml_sessao = self.obter_xml_sessao()
+        if novo_xml:
+            self.campo_id.delete(0, "end")
+            self.status_importacao.configure(text="")
+
+        if xml_sessao is None:
+            self.label_xml_nota.configure(
+                text="Selecione um XML no topo da janela para importar."
+            )
+            self.btn_iniciar.configure(state="disabled")
             return
 
-        self.caminho_xml_nota = Path(caminho_arquivo)
+        dados_nota = xml_sessao["dados_nota"]
+        numero_nota = dados_nota.get("numero_nota", "-")
+        itens_nota = len(dados_nota.get("produtos", []))
         self.label_xml_nota.configure(
-            text=f"XML selecionado: {self.caminho_xml_nota.name}"
+            text=(
+                f"XML da sessão: {xml_sessao['nome_arquivo']}  •  "
+                f"NF-e nº {numero_nota}  •  {itens_nota} item(ns) na nota"
+            )
         )
-        self.status_importacao.configure(text="")
         self.btn_iniciar.configure(state="normal")
 
     def alternar_ibscbs(self):
@@ -1195,18 +1291,16 @@ class NFeAutoEntry:
 
             self.campos_adicionais.pack(pady=15)
 
-            # Campos adicionais serão implementados aqui.
-
         else:
 
             self.campos_adicionais.pack_forget()
 
     def definir_menu_habilitado(self, habilitado):
-        """Habilita/desabilita a troca de operação.
+        """Habilita/desabilita a troca de operação e a troca do XML ativo.
 
-        Enquanto uma operação está em andamento a tela atual não pode ser
-        destruída, pois a thread de trabalho ainda atualiza seus widgets e
-        pode estar aguardando o botão "Continuar".
+        Enquanto uma operação está em andamento a tela atual e o XML da
+        sessão não podem ser alterados, pois a thread de trabalho ainda
+        atualiza seus widgets e pode estar aguardando o botão "Continuar".
         """
         estado = "normal" if habilitado else "disabled"
         for botao in (
@@ -1215,6 +1309,21 @@ class NFeAutoEntry:
             self.btn_notas,
         ):
             botao.configure(state=estado)
+
+        btn_selecionar_xml = getattr(
+            self, "btn_selecionar_xml_sessao", None
+        )
+        if btn_selecionar_xml is not None:
+            btn_selecionar_xml.configure(state=estado)
+
+        btn_limpar_xml = getattr(self, "btn_limpar_xml_sessao", None)
+        if btn_limpar_xml is not None:
+            estado_limpar = (
+                "normal"
+                if habilitado and self.obter_xml_sessao() is not None
+                else "disabled"
+            )
+            btn_limpar_xml.configure(state=estado_limpar)
 
     def limpar_conteudo(self):
 
@@ -1230,10 +1339,10 @@ class NFeAutoEntry:
         if not id_nota:
             return
 
-        caminho_xml = self.caminho_xml_nota
-        if caminho_xml is None or not caminho_xml.is_file():
+        xml_sessao = self.obter_xml_sessao()
+        if xml_sessao is None:
             self.status_importacao.configure(
-                text="Selecione um arquivo XML válido para importar.",
+                text="Selecione um arquivo XML no topo da janela para importar.",
                 text_color="#E74C3C",
             )
             return
@@ -1241,7 +1350,6 @@ class NFeAutoEntry:
         importar_ibscbs = bool(self.checkbox_ibscbs.get())
         self.importacao_nota_cancelada.clear()
         self.status_importacao.configure(text="Importando nota...")
-        self.btn_selecionar_xml_nota.configure(state="disabled")
         self.btn_iniciar.configure(
             state="disabled",
             text="Importando...",
@@ -1250,7 +1358,7 @@ class NFeAutoEntry:
         self.definir_menu_habilitado(False)
         threading.Thread(
             target=self.executar_importacao_nota,
-            args=(id_nota, caminho_xml, importar_ibscbs),
+            args=(id_nota, xml_sessao["dados_nota"], importar_ibscbs),
             daemon=True
         ).start()
 
@@ -1299,11 +1407,10 @@ class NFeAutoEntry:
     def executar_importacao_nota(
         self,
         id_nota,
-        caminho_xml,
+        dados_nota,
         importar_ibscbs=False,
     ):
         try:
-            dados_nota = ler_xml_nfe(caminho_xml)
             self.sessao_gdoor.executar(
                 lancar_no_sistema,
                 dados_nota,
@@ -1330,14 +1437,12 @@ class NFeAutoEntry:
         self.btn_iniciar.configure(
             state=(
                 "normal"
-                if self.caminho_xml_nota
-                and self.caminho_xml_nota.is_file()
+                if self.obter_xml_sessao() is not None
                 else "disabled"
             ),
             text="Iniciar importação",
             command=self.iniciar_importacao
         )
-        self.btn_selecionar_xml_nota.configure(state="normal")
         self.definir_menu_habilitado(True)
 
     def mostrar_aviso_sessao(self):

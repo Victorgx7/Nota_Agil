@@ -26,10 +26,11 @@ def criar_app():
         "label_progresso_consulta",
         "resultado_consulta",
         "status_importacao",
-        "btn_selecionar_xml_nota",
         "btn_iniciar",
         "campo_id",
         "checkbox_ibscbs",
+        "btn_selecionar_xml_sessao",
+        "btn_limpar_xml_sessao",
     ):
         setattr(app, nome, Mock())
     return app
@@ -61,16 +62,35 @@ class GuiMenuLockTests(unittest.TestCase):
         app = criar_app()
         app.campo_id.get.return_value = "123"
         app.checkbox_ibscbs.get.return_value = 0
-        caminho = Mock(spec=Path)
-        caminho.is_file.return_value = True
-        app.caminho_xml_nota = caminho
+        app.xml_sessao = {
+            "caminho": Path("nota.xml"),
+            "nome_arquivo": "nota.xml",
+            "dados_nota": {"numero_nota": "1", "produtos": [{"codigo": "1"}]},
+            "produtos": [{"codigo": "1", "nome": "Produto"}],
+        }
 
         with patch("src.gui.app.threading.Thread"):
             app.iniciar_importacao()
         self.assertEqual(estado_menu(app), ["disabled"] * 3)
+        self.assertEqual(
+            app.btn_selecionar_xml_sessao.configure.call_args.kwargs.get("state"),
+            "disabled",
+        )
+        self.assertEqual(
+            app.btn_limpar_xml_sessao.configure.call_args.kwargs.get("state"),
+            "disabled",
+        )
 
         app.finalizar_importacao("fim")
         self.assertEqual(estado_menu(app), ["normal"] * 3)
+        self.assertEqual(
+            app.btn_selecionar_xml_sessao.configure.call_args.kwargs.get("state"),
+            "normal",
+        )
+        self.assertEqual(
+            app.btn_limpar_xml_sessao.configure.call_args.kwargs.get("state"),
+            "normal",
+        )
 
 
 if __name__ == "__main__":

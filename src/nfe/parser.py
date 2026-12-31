@@ -1,11 +1,9 @@
+from pathlib import Path
+
 import xmltodict
 
 
-def ler_xml_nfe(caminho_arquivo):
-    with open(caminho_arquivo, "rb") as arquivo:
-        documento = xmltodict.parse(arquivo)
-
-    inf_nfe = extrair_infnfe(documento)
+def _montar_dados_nota(inf_nfe):
     itens_raw = inf_nfe["det"]
     if isinstance(itens_raw, dict):
         itens_raw = [itens_raw]
@@ -42,11 +40,7 @@ def ler_xml_nfe(caminho_arquivo):
     }
 
 
-def ler_produtos_xml(caminho_arquivo):
-    with open(caminho_arquivo, "rb") as arquivo:
-        documento = xmltodict.parse(arquivo)
-
-    inf_nfe = extrair_infnfe(documento)
+def _montar_produtos_cadastro(inf_nfe):
     itens_raw = inf_nfe["det"]
     if isinstance(itens_raw, dict):
         itens_raw = [itens_raw]
@@ -77,6 +71,43 @@ def ler_produtos_xml(caminho_arquivo):
         )
 
     return produtos
+
+
+def ler_xml_nfe(caminho_arquivo):
+    with open(caminho_arquivo, "rb") as arquivo:
+        documento = xmltodict.parse(arquivo)
+
+    inf_nfe = extrair_infnfe(documento)
+    return _montar_dados_nota(inf_nfe)
+
+
+def ler_produtos_xml(caminho_arquivo):
+    with open(caminho_arquivo, "rb") as arquivo:
+        documento = xmltodict.parse(arquivo)
+
+    inf_nfe = extrair_infnfe(documento)
+    return _montar_produtos_cadastro(inf_nfe)
+
+
+def carregar_xml_sessao(caminho_arquivo):
+    caminho = Path(caminho_arquivo)
+    if caminho.suffix.lower() != ".xml":
+        raise ValueError("Selecione um arquivo XML.")
+
+    with open(caminho, "rb") as arquivo:
+        documento = xmltodict.parse(arquivo)
+
+    inf_nfe = extrair_infnfe(documento)
+    dados_nota = _montar_dados_nota(inf_nfe)
+    if not dados_nota["produtos"]:
+        raise ValueError("O XML não contém produtos.")
+
+    return {
+        "caminho": caminho,
+        "nome_arquivo": caminho.name,
+        "dados_nota": dados_nota,
+        "produtos": _montar_produtos_cadastro(inf_nfe),
+    }
 
 
 def extrair_infnfe(documento):

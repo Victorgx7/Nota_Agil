@@ -962,16 +962,25 @@ def consultar_produtos_no_sistema(
     progress_callback=None,
     email=None,
     password=None,
+    produtos_por_arquivo=None,
 ):
     configuracao = carregar_configuracao()
     resultados = []
     itens = []
 
-    for caminho in map(Path, caminhos_arquivos):
-        itens.extend(
-            (caminho, produto)
-            for produto in ler_produtos_xml(caminho)
-        )
+    if produtos_por_arquivo is not None:
+        for origem, produtos_xml in produtos_por_arquivo:
+            caminho = Path(origem)
+            itens.extend(
+                (caminho, produto)
+                for produto in produtos_xml
+            )
+    else:
+        for caminho in map(Path, caminhos_arquivos):
+            itens.extend(
+                (caminho, produto)
+                for produto in ler_produtos_xml(caminho)
+            )
 
     total = len(itens)
     if progress_callback:
@@ -1268,59 +1277,73 @@ def importar_produtos_no_sistema(
     aguardar_correcao_manual=None,
     email=None,
     password=None,
+    produtos_xml=None,
+    produtos_para_cadastrar=None,
 ):
     configuracao = carregar_configuracao()
-    produtos = ler_produtos_xml(caminho_arquivo)
+    nome_origem = (
+        Path(caminho_arquivo).name
+        if caminho_arquivo is not None
+        else "XML da sessão"
+    )
+    produtos = (
+        list(produtos_xml)
+        if produtos_xml is not None
+        else ler_produtos_xml(caminho_arquivo)
+    )
     if not produtos:
-        print(f"Nenhum produto encontrado em {caminho_arquivo.name}.")
+        print(f"Nenhum produto encontrado em {nome_origem}.")
         return
 
     print(
         f"{len(produtos)} produto(s) encontrado(s) em "
-        f"{caminho_arquivo.name}. "
+        f"{nome_origem}. "
         "Preencha o cadastro no sistema conforme a tela exibida."
     )
 
     if page is not None:
-        if progress_callback:
-            progress_callback(0, len(produtos), None, "consultando")
+        if produtos_para_cadastrar is None:
+            if progress_callback:
+                progress_callback(0, len(produtos), None, "consultando")
 
-        abrir_consulta_produtos(page)
-        produtos_para_cadastrar = []
-        for indice, produto in enumerate(produtos, start=1):
+            abrir_consulta_produtos(page)
+            produtos_para_cadastrar = []
+            for indice, produto in enumerate(produtos, start=1):
+                if stop_event and stop_event.is_set():
+                    if progress_callback:
+                        progress_callback(
+                            indice - 1,
+                            len(produtos),
+                            None,
+                            "consulta_interrompida",
+                        )
+                    return []
+
+                encontrado = produto_ja_cadastrado(page, produto)
+                if encontrado:
+                    estado_consulta = "existente"
+                else:
+                    estado_consulta = "ausente"
+                    produtos_para_cadastrar.append(produto)
+                if progress_callback:
+                    progress_callback(
+                        indice,
+                        len(produtos),
+                        produto,
+                        estado_consulta,
+                    )
+
             if stop_event and stop_event.is_set():
                 if progress_callback:
                     progress_callback(
-                        indice - 1,
+                        len(produtos),
                         len(produtos),
                         None,
                         "consulta_interrompida",
                     )
                 return []
-
-            encontrado = produto_ja_cadastrado(page, produto)
-            if encontrado:
-                estado_consulta = "existente"
-            else:
-                estado_consulta = "ausente"
-                produtos_para_cadastrar.append(produto)
-            if progress_callback:
-                progress_callback(
-                    indice,
-                    len(produtos),
-                    produto,
-                    estado_consulta,
-                )
-
-        if stop_event and stop_event.is_set():
-            if progress_callback:
-                progress_callback(
-                    len(produtos),
-                    len(produtos),
-                    None,
-                    "consulta_interrompida",
-                )
-            return []
+        else:
+            produtos_para_cadastrar = list(produtos_para_cadastrar)
 
         produtos = produtos_para_cadastrar
         if progress_callback:
