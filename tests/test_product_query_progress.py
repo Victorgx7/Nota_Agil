@@ -27,6 +27,9 @@ class ProductQueryProgressTests(unittest.TestCase):
                 "src.browser.automation.consultar_produto_na_lista",
                 side_effect=[3, 0],
             ) as consulta,
+            patch(
+                "src.browser.automation.abrir_consulta_produtos",
+            ) as abrir_lista,
         ):
             resultados = consultar_produtos_no_sistema(
                 [Path("nota.xml")],
@@ -56,6 +59,7 @@ class ProductQueryProgressTests(unittest.TestCase):
             [2, 0],
         )
         self.assertIn("3 ocorrências; 2 duplicatas", resultados[0]["texto"])
+        abrir_lista.assert_called_once_with(page)
         self.assertEqual(
             consulta.call_args_list,
             [

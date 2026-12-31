@@ -125,10 +125,7 @@ class ProductQueryInconclusiveReportTests(unittest.TestCase):
                 "src.browser.automation.carregar_configuracao",
                 return_value={},
             ),
-            patch(
-                "src.browser.automation.abrir_consulta_produtos",
-                create=True,
-            ),
+            patch("src.browser.automation.abrir_consulta_produtos"),
             patch(
                 "src.browser.automation.ler_produtos_xml",
                 return_value=produtos,

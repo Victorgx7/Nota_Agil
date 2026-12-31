@@ -224,6 +224,10 @@ class GDoorSession:
         return self._thread is not None and self._thread.is_alive()
 
 
+def normalizar_caminho_url(url):
+    return urlsplit(str(url or "")).path.rstrip("/").lower()
+
+
 def abrir_consulta_produtos(page=None):
     configuracao = carregar_configuracao()
     page.goto(
@@ -231,6 +235,14 @@ def abrir_consulta_produtos(page=None):
         wait_until="domcontentloaded",
     )
     page.wait_for_load_state("networkidle")
+    verificar_redirecionamento_atualizacao(page)
+    caminho_esperado = normalizar_caminho_url(configuracao["products_url"])
+    if normalizar_caminho_url(page.url) != caminho_esperado:
+        raise RuntimeError(
+            "Não foi possível abrir a lista de produtos do GDOOR "
+            f"(página atual: {page.url}). A sessão pode ter expirado; "
+            "entre novamente no sistema."
+        )
     return True
 
 
@@ -979,6 +991,10 @@ def consultar_produtos_no_sistema(
                 progress_callback(len(resultados), total, faltantes)
 
     if page is not None:
+        if itens and not (stop_event and stop_event.is_set()):
+            # Garante que a busca seja feita na lista de produtos, e não
+            # em campos da tela que estiver aberta (nota, cadastro etc.).
+            abrir_consulta_produtos(page)
         consultar_na_pagina(page)
     else:
         exigir_credenciais(email, password)
