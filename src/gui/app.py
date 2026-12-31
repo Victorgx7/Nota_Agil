@@ -992,7 +992,11 @@ class NFeAutoEntry:
                     lambda item=resultado: (
                         self.atualizar_resultado(
                             item["texto"],
-                            existe=item["existe"]
+                            existe=(
+                                None
+                                if item.get("indeterminado")
+                                else item["existe"]
+                            ),
                         )
                     )
                 ),
@@ -1006,7 +1010,10 @@ class NFeAutoEntry:
                 ),
             )
             existentes = sum(1 for item in resultados if item["existe"])
-            faltantes = len(resultados) - existentes
+            nao_confirmados = sum(
+                1 for item in resultados if item.get("indeterminado")
+            )
+            faltantes = len(resultados) - existentes - nao_confirmados
             estado = (
                 "Consulta interrompida"
                 if self.consulta_cancelada.is_set()
@@ -1016,6 +1023,11 @@ class NFeAutoEntry:
                 f"\n{estado}: {len(resultados)} consultado(s), "
                 f"{existentes} existente(s) e {faltantes} faltante(s)."
             )
+            if nao_confirmados:
+                resumo += (
+                    f" {nao_confirmados} não confirmado(s) por falta de "
+                    "resposta do GDOOR; confira manualmente."
+                )
             self.root.after(
                 0,
                 lambda: self.finalizar_consulta(resumo)

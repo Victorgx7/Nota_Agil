@@ -640,6 +640,13 @@ def consultar_produto_na_lista(
     timeout_segundos=10,
     stop_event=None,
 ):
+    """Consulta o produto pelo nome na lista do GDOOR.
+
+    Retorna a quantidade de correspondências (> 0 quando encontrado),
+    0 quando o GDOOR confirma que não há o produto (ou a consulta foi
+    cancelada) e None quando não foi possível concluir a consulta
+    (campo de busca ausente ou tempo esgotado sem resposta conclusiva).
+    """
     if not termo:
         print("[CONSULTA] Termo vazio.")
         return 0
@@ -650,7 +657,7 @@ def consultar_produto_na_lista(
             "Campo de busca nao identificado automaticamente. "
             "A consulta deste produto precisa ser feita manualmente."
         )
-        return 0
+        return None
 
     termo_normalizado = normalizar_texto(termo)
     if not termo_normalizado:
@@ -664,6 +671,11 @@ def consultar_produto_na_lista(
             (stop_event is not None and stop_event.is_set())
             or time.monotonic() >= prazo
         )
+
+    def resultado_interrupcao():
+        if stop_event is not None and stop_event.is_set():
+            return 0
+        return None
 
     def timeout_restante_ms():
         return max(1, int((prazo - time.monotonic()) * 1000))
@@ -680,33 +692,33 @@ def consultar_produto_na_lista(
     )
 
     if interrompida():
-        return 0
+        return resultado_interrupcao()
     campo_busca.click(timeout=timeout_restante_ms())
     if interrompida():
-        return 0
+        return resultado_interrupcao()
     campo_busca.press("Control+A", timeout=timeout_restante_ms())
     if interrompida():
-        return 0
+        return resultado_interrupcao()
     campo_busca.fill(str(termo), timeout=timeout_restante_ms())
     if interrompida():
-        return 0
+        return resultado_interrupcao()
     campo_busca.dispatch_event(
         "input",
         timeout=timeout_restante_ms(),
     )
     if interrompida():
-        return 0
+        return resultado_interrupcao()
     campo_busca.dispatch_event(
         "change",
         timeout=timeout_restante_ms(),
     )
     if interrompida():
-        return 0
+        return resultado_interrupcao()
 
     botao_pesquisa = None
     for nome in ("Pesquisar", "Buscar", "Filtrar"):
         if interrompida():
-            return 0
+            return resultado_interrupcao()
         candidato = page.get_by_role(
             "button",
             name=nome,
@@ -725,9 +737,13 @@ def consultar_produto_na_lista(
         )
         campo_busca.blur(timeout=timeout_restante_ms())
 
+    # Indica se a lista exibiu linhas relacionadas ao termo pesquisado
+    # (contendo o termo), o que confirma que o resultado da busca atual
+    # carregou, mesmo sem correspondência exata.
+    resultado_relacionado = False
     while time.monotonic() < prazo:
         if interrompida():
-            return 0
+            break
 
         mensagem_sem_resultado = gdoor_informa_nenhum_resultado(
             page,
@@ -768,6 +784,14 @@ def consultar_produto_na_lista(
             ": [elemento.innerText || ''];"
             "})"
         )
+        if not resultado_relacionado:
+            resultado_relacionado = any(
+                termo_normalizado
+                in normalizar_texto(
+                    " ".join(linha) if isinstance(linha, list) else linha
+                )
+                for linha in linhas
+            )
         quantidade = sum(
             1
             for linha in linhas
@@ -834,6 +858,14 @@ def consultar_produto_na_lista(
         )
         page.wait_for_timeout(tempo_espera_ms)
 
+    if stop_event is not None and stop_event.is_set():
+        return 0
+    if not resultado_relacionado:
+        print(
+            f"[CONSULTA] Tempo esgotado sem resposta conclusiva para "
+            f"{termo!r}."
+        )
+        return None
     print(f"[CONSULTA] Nenhuma linha correspondente para {termo!r}.")
     limpar_pesquisa()
     return 0
@@ -845,12 +877,23 @@ def produto_ja_cadastrado(page, produto):
             "Não foi possível consultar os produtos cadastrados. "
             "Nenhum produto foi enviado para cadastro."
         )
-    return bool(
-        consultar_produto_na_lista(
+    for timeout_segundos in (10, 20):
+        quantidade = consultar_produto_na_lista(
             page,
             produto["nome"],
-            timeout_segundos=10,
+            timeout_segundos=timeout_segundos,
         )
+        if quantidade is not None:
+            return bool(quantidade)
+        print(
+            "[CONSULTA] Resultado inconclusivo para "
+            f"{produto['nome']!r}; tentando novamente."
+        )
+    raise RuntimeError(
+        "Não foi possível confirmar se o produto "
+        f"{produto['codigo']} - {produto['nome']} já está cadastrado "
+        "(o GDOOR não respondeu a tempo). "
+        "Nenhum produto foi enviado para cadastro."
     )
 
 
@@ -890,6 +933,9 @@ def consultar_produtos_no_sistema(
             )
             if stop_event and stop_event.is_set():
                 break
+            indeterminado = quantidade_correspondencias is None
+            if indeterminado:
+                quantidade_correspondencias = 0
             encontrado = quantidade_correspondencias > 0
             criterio = f"Nome: {produto['nome']}"
             if encontrado:
@@ -897,21 +943,32 @@ def consultar_produtos_no_sistema(
                     quantidade_correspondencias
                 )
                 criterio += f" ({detalhe_contagem})"
-
-            if not encontrado:
+            elif indeterminado:
+                criterio += (
+                    " (o GDOOR não respondeu a tempo; confira manualmente)"
+                )
+            else:
                 faltantes += 1
+
+            if indeterminado:
+                situacao = "NÃO CONFIRMADO"
+            elif encontrado:
+                situacao = "EXISTE"
+            else:
+                situacao = "NÃO EXISTE"
 
             resultado = {
                 "arquivo": caminho.name,
                 "codigo": produto["codigo"],
                 "nome": produto["nome"],
                 "existe": encontrado,
+                "indeterminado": indeterminado,
                 "quantidade_correspondencias": quantidade_correspondencias,
                 "duplicados": max(0, quantidade_correspondencias - 1),
                 "produto": produto,
                 "texto": (
                     f"[{caminho.name}] "
-                    f"{'EXISTE' if encontrado else 'NÃO EXISTE'} - "
+                    f"{situacao} - "
                     f"{criterio}"
                 )
             }
