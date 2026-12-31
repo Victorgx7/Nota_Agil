@@ -72,15 +72,59 @@ def verificar_redirecionamento_atualizacao(page):
         )
 
 
+TEMPO_LIMITE_LOGIN_SEGUNDOS = 30
+SELETORES_ERRO_LOGIN = (
+    "mat-error, [role='alert'], simple-snack-bar, "
+    ".mat-snack-bar-container, .mat-mdc-snack-bar-container"
+)
+
+
+def obter_mensagem_erro_login(page):
+    erros = page.locator(SELETORES_ERRO_LOGIN)
+    for indice in range(erros.count()):
+        erro = erros.nth(indice)
+        if not erro.is_visible():
+            continue
+        texto = " ".join(erro.inner_text().split())
+        if texto:
+            return texto
+    return None
+
+
+def aguardar_etapa_login(page, concluida, mensagem_tempo_esgotado):
+    prazo = time.monotonic() + TEMPO_LIMITE_LOGIN_SEGUNDOS
+    while True:
+        if concluida():
+            return
+        mensagem_erro = obter_mensagem_erro_login(page)
+        if mensagem_erro:
+            raise RuntimeError(f"O Gdoor recusou o login: {mensagem_erro}")
+        if time.monotonic() >= prazo:
+            raise RuntimeError(mensagem_tempo_esgotado)
+        page.wait_for_timeout(250)
+
+
 def fazer_login(page, email, password):
+    campo_senha = page.locator('input[name="password"]')
     page.locator('input[name="email"]').wait_for(state="visible")
     page.click('input[name="email"]')
     page.type('input[name="email"]', email, delay=80)
     page.click('button[type="submit"]')
-    page.locator('input[name="password"]').wait_for(state="visible")
+    aguardar_etapa_login(
+        page,
+        campo_senha.is_visible,
+        "O Gdoor não solicitou a senha. Verifique o email informado.",
+    )
     page.click('input[name="password"]')
     page.type('input[name="password"]', password, delay=80)
     page.get_by_role("button", name="Entrar").click()
+    # O login só é considerado concluído quando a tela de senha some;
+    # com credenciais inválidas o campo continua visível.
+    aguardar_etapa_login(
+        page,
+        lambda: not campo_senha.is_visible(),
+        "Não foi possível entrar no Gdoor. Verifique o email e a senha.",
+    )
     page.wait_for_load_state("networkidle")
     verificar_redirecionamento_atualizacao(page)
 
@@ -122,7 +166,8 @@ class GDoorSession:
                 daemon=False,
             )
             self._thread.start()
-        if not self._pronto.wait(timeout=30):
+        # Abertura do navegador + duas etapas de login (até 30 s cada).
+        if not self._pronto.wait(timeout=90):
             self.fechar()
             raise RuntimeError("Tempo excedido ao abrir o Gdoor.")
         if self._erro:
