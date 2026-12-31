@@ -45,6 +45,7 @@ class NotaXmlImportSelectionTests(unittest.TestCase):
             self.app.checkbox_ibscbs.get.return_value = False
             self.app.btn_selecionar_xml_nota = Mock()
             self.app.btn_produtos = Mock()
+            self.app.btn_importar_produtos = Mock()
             self.app.btn_notas = Mock()
 
             with patch("src.gui.app.threading.Thread") as thread_class:

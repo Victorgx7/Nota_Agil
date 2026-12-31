@@ -410,8 +410,7 @@ class NFeAutoEntry:
             state="disabled",
             text="Cadastrando..."
         )
-        self.btn_produtos.configure(state="disabled")
-        self.btn_notas.configure(state="disabled")
+        self.definir_menu_habilitado(False)
         threading.Thread(
             target=self.executar_importacao_produtos,
             args=(caminho_arquivo,),
@@ -566,8 +565,7 @@ class NFeAutoEntry:
             text="Iniciar cadastro",
             command=self.iniciar_importacao_produtos,
         )
-        self.btn_produtos.configure(state="normal")
-        self.btn_notas.configure(state="normal")
+        self.definir_menu_habilitado(True)
         self.btn_parar_cadastro.configure(
             state="disabled",
             text="Parar cadastro",
@@ -936,6 +934,7 @@ class NFeAutoEntry:
 
     def iniciar_consulta_produtos(self):
         self.consulta_cancelada.clear()
+        self.definir_menu_habilitado(False)
         self.btn_adicionar_xml.configure(state="disabled")
         self.btn_remover_xml.configure(state="disabled")
         self.barra_progresso_consulta.set(0)
@@ -1083,6 +1082,7 @@ class NFeAutoEntry:
         self.resultado_consulta.see("end")
 
         if finalizar:
+            self.definir_menu_habilitado(True)
             self.btn_adicionar_xml.configure(state="normal")
             self.btn_remover_xml.configure(state="normal")
             self.btn_consultar.configure(
@@ -1201,6 +1201,21 @@ class NFeAutoEntry:
 
             self.campos_adicionais.pack_forget()
 
+    def definir_menu_habilitado(self, habilitado):
+        """Habilita/desabilita a troca de operação.
+
+        Enquanto uma operação está em andamento a tela atual não pode ser
+        destruída, pois a thread de trabalho ainda atualiza seus widgets e
+        pode estar aguardando o botão "Continuar".
+        """
+        estado = "normal" if habilitado else "disabled"
+        for botao in (
+            self.btn_produtos,
+            self.btn_importar_produtos,
+            self.btn_notas,
+        ):
+            botao.configure(state=estado)
+
     def limpar_conteudo(self):
 
         for widget in self.conteudo.winfo_children():
@@ -1232,8 +1247,7 @@ class NFeAutoEntry:
             text="Importando...",
             command=self.iniciar_importacao
         )
-        self.btn_produtos.configure(state="disabled")
-        self.btn_notas.configure(state="disabled")
+        self.definir_menu_habilitado(False)
         threading.Thread(
             target=self.executar_importacao_nota,
             args=(id_nota, caminho_xml, importar_ibscbs),
@@ -1324,8 +1338,7 @@ class NFeAutoEntry:
             command=self.iniciar_importacao
         )
         self.btn_selecionar_xml_nota.configure(state="normal")
-        self.btn_produtos.configure(state="normal")
-        self.btn_notas.configure(state="normal")
+        self.definir_menu_habilitado(True)
 
     def mostrar_aviso_sessao(self):
         print("Abra o Gdoor antes de iniciar uma operação.")
