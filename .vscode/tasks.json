@@ -2,21 +2,51 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Executar main2",
+            "label": "Executar NotaÁgil",
             "type": "process",
             "command": "${workspaceFolder}/.venv/Scripts/python.exe",
             "args": [
-                "${workspaceFolder}/main2.py"
+                "${workspaceFolder}/main.py"
             ],
             "options": {
-                "cwd": "${workspaceFolder}",
-                "env": {}
+                "cwd": "${workspaceFolder}"
             },
             "presentation": {
                 "reveal": "always",
                 "panel": "dedicated"
             },
-            "problemMatcher": []
+            "problemMatcher": [],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "Executar testes automatizados",
+            "type": "process",
+            "command": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "args": [
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                "tests",
+                "-p",
+                "test_*.py",
+                "-v"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated"
+            },
+            "problemMatcher": [],
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            }
         }
     ]
 }
